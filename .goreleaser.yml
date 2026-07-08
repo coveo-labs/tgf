@@ -1,0 +1,32 @@
+# Build customization
+builds:
+  - binary: tgf
+    goos:
+      - windows
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      # Windows arm64 is not used and does not compile well as of writing
+      - goos: windows
+        goarch: arm64
+
+# Archive customization
+archives:
+  - formats: zip
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- .Version }}_
+      {{- if eq .Os "darwin" }}macOS_
+      {{- else }}{{ .Os }}_{{ end }}
+      {{- if eq .Arch "amd64" }}64-bits
+      {{- else }}{{ .Arch }}{{ end }}
+
+    files:
+      - nothing.*
+
+# GitHub release customization
+release:
+  prerelease: auto
