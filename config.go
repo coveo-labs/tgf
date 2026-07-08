@@ -72,7 +72,7 @@ type TGFConfig struct {
 	AutoUpdate              bool              `yaml:"auto-update,omitempty" json:"auto-update,omitempty" hcl:"auto-update,omitempty"`
 
 	imageBuildConfigs []TGFConfigBuild // List of config built from previous build configs
-	tgf                                 *TGFApplication
+	tgf               *TGFApplication
 }
 
 // TGFConfigBootstrap contains an entry specifying how to bootstrap the configuration
@@ -801,7 +801,7 @@ func (config *TGFConfig) GetUpdateVersion() (string, error) {
 		// hammering GitHub
 		return config.UpdateVersion, nil
 	}
-	resp, err := http.Get("https://api.github.com/repos/coveooss/tgf/releases/latest")
+	resp, err := http.Get("https://api.github.com/repos/coveo-labs/tgf/releases/latest")
 	if err != nil {
 		return "", err
 	}
