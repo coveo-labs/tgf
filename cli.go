@@ -112,6 +112,8 @@ type TGFApplication struct {
 	WithDockerMount      bool
 	AutoUpdate           bool
 	AutoUpdateSet        bool
+	UpdateDev            bool
+	UpdateDevSet         bool
 }
 
 // NewTGFApplication returns an initialized copy of TGFApplication along with the parsed CLI arguments
@@ -167,6 +169,7 @@ func NewTGFApplication(args []string) *TGFApplication {
 	app.Flag("config-location", "Set the configuration location").PlaceHolder("<path>").StringVar(&app.ConfigLocation)
 	app.Flag("config-dump", "Print the TGF configuration and exit").BoolVar(&app.ConfigDump)
 	app.Flag("update", "Run auto update script").IsSetByUser(&app.AutoUpdateSet).BoolVar(&app.AutoUpdate)
+	app.Flag("update-dev", "Run auto update from the dev JFrog repository").IsSetByUser(&app.UpdateDevSet).BoolVar(&app.UpdateDev)
 
 	kingpin.CommandLine = app.Application
 	kingpin.HelpFlag = app.GetFlag("help-tgf")

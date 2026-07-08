@@ -23,7 +23,8 @@ func setupUpdaterMock(localVersion string, latestVersion string) *RunnerUpdaterM
 	version = localVersion
 	return &RunnerUpdaterMock{
 		GetUpdateVersionFunc: func() (string, error) { return latestVersion, nil }, // Remote version
-		GetLastRefreshFunc:   func(string) time.Duration { return 0 * time.Hour },  // Force update
+		GetDownloadURLFunc:   func(v string) string { return "https://example.com/tgf_" + v + ".zip" },
+		GetLastRefreshFunc:   func(string) time.Duration { return 0 * time.Hour }, // Force update
 		SetLastRefreshFunc:   func(string) {},
 		ShouldUpdateFunc:     func() bool { return true },
 		RunFunc:              func() int { return 0 },

@@ -17,6 +17,7 @@ const autoUpdateFile = "TGFAutoUpdate"
 // RunnerUpdater allows flexibility for testing
 type RunnerUpdater interface {
 	GetUpdateVersion() (string, error)
+	GetDownloadURL(version string) string
 	GetLastRefresh(file string) time.Duration
 	SetLastRefresh(file string)
 	ShouldUpdate() bool
@@ -55,7 +56,7 @@ func RunWithUpdateCheck(c RunnerUpdater) int {
 		return c.Run()
 	}
 
-	url := PlatformZipURL(latestVersion.String())
+	url := c.GetDownloadURL(latestVersion.String())
 
 	executablePath, err := os.Executable()
 	if err != nil {
@@ -73,11 +74,16 @@ func RunWithUpdateCheck(c RunnerUpdater) int {
 	return c.Restart()
 }
 
-// PlatformZipURL compute the uri pointing at the given version of tgf zip
-func PlatformZipURL(version string) string {
+// PlatformZipPath returns the JFrog Artifactory repo path for the given version's zip artifact.
+// This path is used with "jf rt dl" which handles the server URL internally.
+func PlatformZipPath(version, repo string) string {
 	name := runtime.GOOS
 	if name == "darwin" {
 		name = "macOS"
 	}
-	return fmt.Sprintf("https://github.com/coveo/tgf/releases/download/v%[1]s/tgf_%[1]s_%[2]s_64-bits.zip", version, name)
+	arch := runtime.GOARCH
+	if arch == "amd64" {
+		arch = "64-bits"
+	}
+	return fmt.Sprintf("%s/tgf/%s/tgf_%[2]s_%s_%s.zip", repo, version, name, arch)
 }

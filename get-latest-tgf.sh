@@ -3,6 +3,16 @@
 DEFAULT_INSTALL_DIR=/usr/local/bin
 TGF=${TGF_PATH:=${DEFAULT_INSTALL_DIR}}/tgf
 
+# JFrog Artifactory configuration
+JFROG_REPO="${TGF_JFROG_REPO:-devtooling-tgf-prod}"
+
+# Verify jf CLI is available (required for authenticated access to JFrog)
+if ! command -v jf &> /dev/null; then
+  echo "Error: The 'jf' CLI is required for authenticated access to JFrog Artifactory."
+  echo "Consult our JFrog documentation https://devportal.dep.cloud.coveo.com/docs/default/component/jfrog/usage-guide/getting-started/ to get started."
+  exit 1
+fi
+
 if [ ! -d "${TGF_PATH}" ]; then
   echo "creating ${TGF_PATH} directory..."
   mkdir -p "${TGF_PATH}"
@@ -38,21 +48,16 @@ get_local_tgf_version () {
 }
 
 get_latest_tgf_version () {
-    # The github releases/latest page redirects you to the latest release. We extract the version from the url of the
-    # `location` header. We could have used the API here but this avoids rate limits. It's also easier to parse http
-    # headers in bash than it is to parse JSON.
+    # Query the JFrog folder property to get the latest version
     TGF_LATEST_VERSION="$(
-        curl --fail --silent --show-error --head https://github.com/coveo-labs/tgf/releases/latest \
-            | grep -i '^location: ' \
-            | cut -d ' ' -f 2 \
-            | cut -d '/' -f 8 \
-            | tr -d '[:space:]' \
-            | sed 's/^v//'
+        jf rt curl --silent "/api/storage/${JFROG_REPO}-local/tgf?properties=latest.version" 2>/dev/null \
+            | grep -o '"latest.version" *: *\[ *"[^"]*"' \
+            | sed 's/.*"\([^"]*\)"$/\1/'
     )"
 
     if [ -z "$TGF_LATEST_VERSION" ]
     then
-        echo "Could not obtain tgf latest version."
+        echo "Could not obtain tgf latest version from JFrog (${JFROG_REPO}/tgf property: latest.version)"
         exit 1
     fi
 }
@@ -68,14 +73,16 @@ install_latest_tgf () {
     then
         LINUX_ARCH=$(uname -m)
         echo 'Installing latest tgf for Linux with arch '$LINUX_ARCH' in' $TGF_PATH '...'
-        DOWNLOAD_URL=$([ "$LINUX_ARCH" == "x86_64" ] && echo "https://github.com/coveo-labs/tgf/releases/download/v${TGF_LATEST_VERSION}/tgf_${TGF_LATEST_VERSION}_linux_64-bits.zip" || echo "https://github.com/coveo-labs/tgf/releases/download/v${TGF_LATEST_VERSION}/tgf_${TGF_LATEST_VERSION}_linux_arm64.zip")
-        curl -sL $DOWNLOAD_URL | gzip -d > ${TGF} && chmod 0755 ${TGF} && script_end
+        ASSET_NAME=$([ "$LINUX_ARCH" == "x86_64" ] && echo "tgf_${TGF_LATEST_VERSION}_linux_64-bits.zip" || echo "tgf_${TGF_LATEST_VERSION}_linux_arm64.zip")
+        jf rt dl "${JFROG_REPO}-local/tgf/${TGF_LATEST_VERSION}/${ASSET_NAME}" --flat && \
+            unzip -o "${ASSET_NAME}" -d "${TGF_PATH}" && rm -f "${ASSET_NAME}" && chmod 0755 "${TGF}" && script_end
     elif [[ $(uname -s) == Darwin ]]
     then
         OSX_ARCH=$(uname -m)
         echo 'Installing latest tgf for OSX with arch '$OSX_ARCH' in' $TGF_PATH '...'
-        DOWNLOAD_URL=$([ "$OSX_ARCH" == "arm64" ] && echo "https://github.com/coveo-labs/tgf/releases/download/v${TGF_LATEST_VERSION}/tgf_${TGF_LATEST_VERSION}_macOS_arm64.zip" || echo "https://github.com/coveo-labs/tgf/releases/download/v${TGF_LATEST_VERSION}/tgf_${TGF_LATEST_VERSION}_macOS_64-bits.zip")
-        curl -sL $DOWNLOAD_URL | bsdtar -xf- -C ${TGF_PATH} && chmod 0755 ${TGF} && script_end
+        ASSET_NAME=$([ "$OSX_ARCH" == "arm64" ] && echo "tgf_${TGF_LATEST_VERSION}_macOS_arm64.zip" || echo "tgf_${TGF_LATEST_VERSION}_macOS_64-bits.zip")
+        jf rt dl "${JFROG_REPO}-local/tgf/${TGF_LATEST_VERSION}/${ASSET_NAME}" --flat && \
+            bsdtar -xf "${ASSET_NAME}" -C "${TGF_PATH}" && rm -f "${ASSET_NAME}" && chmod 0755 "${TGF}" && script_end
     else
         echo 'OS not supported.'
         exit 1

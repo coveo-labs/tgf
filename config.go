@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
@@ -48,6 +47,10 @@ const (
 	userConfigFile = "tgf.user.config"
 
 	tagSeparator = "-"
+
+	// JFrog Artifactory
+	jfrogRepoProd = "devtooling-tgf-prod-local"
+	jfrogRepoDev  = "devtooling-tgf-dev-local"
 )
 
 // TGFConfig contains the resulting configuration that will be applied
@@ -72,7 +75,7 @@ type TGFConfig struct {
 	AutoUpdate              bool              `yaml:"auto-update,omitempty" json:"auto-update,omitempty" hcl:"auto-update,omitempty"`
 
 	imageBuildConfigs []TGFConfigBuild // List of config built from previous build configs
-	tgf                                 *TGFApplication
+	tgf               *TGFApplication
 }
 
 // TGFConfigBootstrap contains an entry specifying how to bootstrap the configuration
@@ -794,31 +797,82 @@ func (config *TGFConfig) Restart() int {
 	return 0
 }
 
-// GetUpdateVersion fetches the latest tgf version number from the GITHUB_API
-func (config *TGFConfig) GetUpdateVersion() (string, error) {
-	if config.UpdateVersion != "" {
-		// The target version number has been specified in the configuration to avoid
-		// hammering GitHub
-		return config.UpdateVersion, nil
-	}
-	resp, err := http.Get("https://api.github.com/repos/coveooss/tgf/releases/latest")
+// jfCurl runs "jf rt curl" with the given arguments and returns the output.
+// This delegates authentication to the jf CLI, avoiding coupling to its internal config file format.
+func jfCurl(args ...string) ([]byte, error) {
+	cmdArgs := append([]string{"rt", "curl", "--silent"}, args...)
+	cmd := exec.Command("jf", cmdArgs...)
+	output, err := cmd.Output()
 	if err != nil {
-		return "", err
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			return nil, fmt.Errorf("jf rt curl failed: %s", string(exitErr.Stderr))
+		}
+		return nil, fmt.Errorf("jf rt curl failed: %w", err)
 	}
-	defer resp.Body.Close()
+	return output, nil
+}
 
-	var jsonResponse map[string]string
-	json.NewDecoder(resp.Body).Decode(&jsonResponse)
-	latestVersion := jsonResponse["tag_name"]
-	if latestVersion == "" {
-		return "", errors.New("Error parsing json response")
+// jfDownload runs "jf rt download" to download an artifact to a local directory.
+func jfDownload(repoPath, destDir string) error {
+	cmd := exec.Command("jf", "rt", "dl", repoPath, destDir+"/", "--flat")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("jf rt dl failed: %s (%w)", string(output), err)
 	}
-	return latestVersion[1:], nil
+	return nil
+}
+
+// GetUpdateVersion fetches the latest tgf version number from JFrog Artifactory using the jf CLI.
+func (tgfConfig *TGFConfig) GetUpdateVersion() (string, error) {
+	if tgfConfig.UpdateVersion != "" {
+		// The target version number has been specified in the configuration
+		return tgfConfig.UpdateVersion, nil
+	}
+
+	repo := jfrogRepoProd
+	if tgfConfig.tgf.UpdateDev {
+		repo = jfrogRepoDev
+	}
+
+	// Query the folder property to get the latest version via jf CLI
+	output, err := jfCurl(fmt.Sprintf("/api/storage/%s/tgf?properties=latest.version", repo))
+	if err != nil {
+		return "", fmt.Errorf("failed to fetch latest version from JFrog %s: %w", repo, err)
+	}
+
+	var propsResponse struct {
+		Properties map[string][]string `json:"properties"`
+	}
+	if err := json.Unmarshal(output, &propsResponse); err != nil {
+		return "", fmt.Errorf("error parsing JFrog properties response: %w", err)
+	}
+
+	versions, ok := propsResponse.Properties["latest.version"]
+	if !ok || len(versions) == 0 {
+		return "", fmt.Errorf("latest.version property not found on %s/tgf", repo)
+	}
+
+	return strings.TrimSpace(versions[0]), nil
+}
+
+// GetDownloadURL returns the JFrog Artifactory repo path for the given version's zip artifact.
+func (config *TGFConfig) GetDownloadURL(version string) string {
+	repo := jfrogRepoProd
+	if config.tgf.UpdateDev {
+		repo = jfrogRepoDev
+	}
+	return PlatformZipPath(version, repo)
 }
 
 // ShouldUpdate evaluate wether tgf updater should run or not depending on cli options and config file
 func (config *TGFConfig) ShouldUpdate() bool {
 	app := config.tgf
+	if app.UpdateDevSet {
+		if version == locallyBuilt {
+			version = "0.0.0"
+		}
+		log.Debug("Update from dev is forced. Checking version...")
+		return true
+	}
 	if app.AutoUpdateSet {
 		if app.AutoUpdate {
 			if version == locallyBuilt {
@@ -850,33 +904,47 @@ func (config *TGFConfig) ShouldUpdate() bool {
 	return true
 }
 
-func (config *TGFConfig) getTgfFile(url string) (tgfFile io.ReadCloser, err error) {
-	// request the new zip file
-	resp, err := http.Get(url)
+func (config *TGFConfig) getTgfFile(repoPath string) (tgfFile io.ReadCloser, err error) {
+	// Download the zip file using jf CLI
+	tempDir, err := os.MkdirTemp("", "tgf-download-*")
 	if err != nil {
-		return
-	} else if resp.StatusCode != 200 {
-		err = fmt.Errorf("HTTP status error %v", resp.StatusCode)
 		return
 	}
-	defer resp.Body.Close()
+	defer os.RemoveAll(tempDir)
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
+	if err = jfDownload(repoPath, tempDir); err != nil {
 		return
 	}
 
-	zipReader, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
-	if err != nil {
+	// Find the downloaded zip file
+	entries, err := os.ReadDir(tempDir)
+	if err != nil || len(entries) == 0 {
+		err = fmt.Errorf("no file downloaded to %s", tempDir)
 		return
 	}
 
-	tgfFile, err = zipReader.File[0].Open()
+	zipPath := filepath.Join(tempDir, entries[0].Name())
+	return extractTgfFromZip(zipPath)
+}
+
+// extractTgfFromZip opens a zip file and returns a reader for the first file inside it (the tgf binary).
+func extractTgfFromZip(zipPath string) (io.ReadCloser, error) {
+	zipData, err := os.ReadFile(zipPath)
 	if err != nil {
-		log.Errorln("Failed to read new version rollback from bad update:", err)
-		return
+		return nil, err
 	}
-	return
+
+	zipReader, err := zip.NewReader(bytes.NewReader(zipData), int64(len(zipData)))
+	if err != nil {
+		return nil, err
+	}
+
+	tgfFile, err := zipReader.File[0].Open()
+	if err != nil {
+		log.Errorln("Failed to read new version from zip:", err)
+		return nil, err
+	}
+	return tgfFile, nil
 }
 
 // DoUpdate fetch the executable from the link, unzip it and replace it with the current

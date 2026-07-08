@@ -6,23 +6,27 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
     Exit 1
 }
 
-try {
-    $latestReleaseRequest = @{
-        Method = "HEAD"
-        Uri = "https://github.com/coveo-labs/tgf/releases/latest"
-        # Prevent redirect. We want the Location header.
-        MaximumRedirection = 0
-        # It considers the redirect http codes errors. Ignore that.
-        SkipHttpErrorCheck = $true
-        # The missed redirect generates an actual error which stops the program. We ignore it.
-        ErrorAction = "SilentlyContinue"
-    }
+# JFrog Artifactory configuration
+$JfrogRepo = if ($env:TGF_JFROG_REPO) { $env:TGF_JFROG_REPO } else { "devtooling-tgf-prod" }
 
-    $latestReleaseUrl = (Invoke-WebRequest @latestReleaseRequest).Headers["Location"]
-    $LATEST_VERSION = $latestReleaseUrl.Split("/")[-1].TrimStart("v")
+# Verify jf CLI is available (required for authenticated access to JFrog)
+if (-not (Get-Command "jf" -ErrorAction SilentlyContinue)) {
+    Write-Host "Error: The 'jf' CLI is required for authenticated access to JFrog Artifactory."
+    Write-Host "Consult our JFrog documentation https://devportal.dep.cloud.coveo.com/docs/default/component/jfrog/usage-guide/getting-started/ to get started."
+    Exit 1
+}
+
+try {
+    # Query the JFrog folder property to get the latest version
+    $propsJson = jf rt curl --silent "/api/storage/$JfrogRepo-local/tgf?properties=latest.version" 2>$null
+    $props = $propsJson | ConvertFrom-Json
+    $LATEST_VERSION = $props.properties.'latest.version'[0].Trim()
+    if (-not $LATEST_VERSION) {
+        throw "Property not found"
+    }
     Write-Host "- tgf version (latest):" $LATEST_VERSION
 } catch {
-    Write-Host Error fetching latest version
+    Write-Host "Error fetching latest version from JFrog ($JfrogRepo/tgf property: latest.version)"
     Exit 1
 }
 
@@ -30,8 +34,11 @@ $ZipFile = "tgf.zip"
 $TempTgfFolder = "tgf_unzipped"
 $TempTgfPath = Join-Path -Path $TempTgfFolder -ChildPath "tgf.exe"
 
+$AssetName = "tgf_$($LATEST_VERSION)_windows_64-bits.zip"
+
 Write-Host "Installing: tgf v$($LATEST_VERSION)"
-Invoke-WebRequest "https://github.com/coveo-labs/tgf/releases/download/v$($LATEST_VERSION)/tgf_$($LATEST_VERSION)_windows_64-bits.zip" -OutFile $ZipFile
+jf rt dl "$JfrogRepo-local/tgf/$LATEST_VERSION/$AssetName" --flat
+Rename-Item -Path $AssetName -NewName $ZipFile
 Expand-Archive -Path $ZipFile -DestinationPath $TempTgfFolder
 
 $Destination = if ([string]::IsNullOrWhiteSpace(${env:TGF_PATH})) { "." } else { $ExecutionContext.InvokeCommand.ExpandString(${env:TGF_PATH}) }

@@ -6,8 +6,6 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path"
 	"path/filepath"
@@ -307,66 +305,40 @@ func TestIsPartialVersion(t *testing.T) {
 }
 
 func TestTGFConfig_parseRequest(t *testing.T) {
-	ts := setupServer(t)
-	defer ts.Close()
+	// getTgfFile now uses "jf rt dl" to download artifacts.
+	// We test the zip extraction logic by creating real zip files in temp directories.
 
-	type args struct {
-		url string
-	}
-	tests := []struct {
-		name        string
-		args        args
-		wantTgfFile bool
-		wantErrMsg  *string
-	}{
-		{
-			name: "Non-zip body",
-			args: args{
-				url: ts.URL + "/invalid/zip",
-			},
-			wantTgfFile: false,
-			wantErrMsg:  aws.String("zip: not a valid zip file"),
-		},
-		{
-			name: "Valid zip body",
-			args: args{
-				url: ts.URL + "/valid/zip",
-			},
-			wantTgfFile: true,
-			wantErrMsg:  nil,
-		},
-		{
-			name: "HTTP Get error",
-			args: args{
-				url: ts.URL + "/error",
-			},
-			wantTgfFile: false,
-			wantErrMsg:  aws.String("HTTP status error 400"),
-		},
+	t.Run("Valid zip file", func(t *testing.T) {
+		// Create a valid zip file with a dummy tgf binary
+		tempDir := t.TempDir()
+		zipPath := filepath.Join(tempDir, "tgf_1.0.0_macOS_arm64.zip")
+		createTestZip(t, zipPath, "tgf", []byte("fake binary content"))
 
-		{
-			name: "404 error",
-			args: args{
-				url: ts.URL + "/",
-			},
-			wantTgfFile: false,
-			wantErrMsg:  aws.String("HTTP status error 404"),
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			config := &TGFConfig{}
-			gotTgfFile, err := config.getTgfFile(tt.args.url)
-			if tt.wantErrMsg != nil {
-				assert.EqualError(t, err, *tt.wantErrMsg)
-			} else {
-				assert.Nil(t, err)
-			}
-			if (gotTgfFile != nil) != tt.wantTgfFile {
-				t.Errorf("TGFConfig.parseRequest() gotTgfFile = %v, want %v", gotTgfFile, tt.wantTgfFile)
-			}
-		})
-	}
+		// Test extractTgfFromZip directly
+		tgfFile, err := extractTgfFromZip(zipPath)
+		assert.Nil(t, err)
+		assert.NotNil(t, tgfFile)
+		if tgfFile != nil {
+			tgfFile.Close()
+		}
+	})
+
+	t.Run("Invalid zip file", func(t *testing.T) {
+		tempDir := t.TempDir()
+		badPath := filepath.Join(tempDir, "not_a_zip.zip")
+		os.WriteFile(badPath, []byte("this is not a zip"), 0644)
+
+		tgfFile, err := extractTgfFromZip(badPath)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "zip: not a valid zip file")
+		assert.Nil(t, tgfFile)
+	})
+
+	t.Run("Missing file", func(t *testing.T) {
+		tgfFile, err := extractTgfFromZip("/nonexistent/path.zip")
+		assert.Error(t, err)
+		assert.Nil(t, tgfFile)
+	})
 }
 
 func TestGetImageName(t *testing.T) {
@@ -483,50 +455,18 @@ func randInt() int {
 	return random.Int()
 }
 
-func createMockTgfZip() ([]byte, error) {
-	// Create a buffer to write archive.
-	buf := new(bytes.Buffer)
-
-	// Create a new zip archive.
-	zipWriter := zip.NewWriter(buf)
-
-	zipFile, err := zipWriter.Create("tgf")
+// createTestZip creates a zip file at the given path containing a single file with the given name and content.
+func createTestZip(t *testing.T, zipPath, fileName string, content []byte) {
+	t.Helper()
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	f, err := w.Create(fileName)
 	if err != nil {
-		return nil, err
+		t.Fatal(err)
 	}
-	_, err = zipFile.Write([]byte("binary body"))
-	if err != nil {
-		return nil, err
-	}
-
-	// Make sure to check the error on Close.
-	err = zipWriter.Close()
-	if err != nil {
-		return nil, err
-	}
-
-	return buf.Bytes(), nil
-}
-
-func setupServer(t *testing.T) *httptest.Server {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/valid/zip", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fakeTgfZip, err := createMockTgfZip()
-		if err != nil {
-			t.Errorf("Error creating mock tgf Zip: %v", err)
-		}
-		w.Write(fakeTgfZip)
-	}))
-	mux.HandleFunc("/invalid/zip", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("Not a zip file"))
-	}))
-	mux.HandleFunc("/error", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "Bad request - Go away!", 400)
-	}))
-
-	ts := httptest.NewServer(mux)
-
-	return ts
+	f.Write(content)
+	w.Close()
+	os.WriteFile(zipPath, buf.Bytes(), 0644)
 }
 
 func TestSetConfigLocationFromLocalFiles(t *testing.T) {
